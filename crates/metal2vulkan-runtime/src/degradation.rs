@@ -2362,6 +2362,12 @@ degradations! {
         /// module compiled with fast math, or written by fewer than four lanes, in the 8-bit unorm
         /// blend's rounded forms over the decoded texel. Metal's blend for these is not measured.
         UnmeasuredFetchBlend = "unmeasured-fetch-blend";
+        /// A fragment function in a raster order group compiled without the fragment interlock,
+        /// on a device without one, under `RasterOrderGroupPolicy::Unordered`: the group's
+        /// accesses are not ordered between the fragments that cover one pixel. Where two of a
+        /// pixel's fragments reach one location of the group at once, it may hold an earlier
+        /// fragment's write, or a read may see the value from before a later fragment's.
+        UnorderedRasterOrderGroups = "unordered-raster-order-groups";
     }
 }
 

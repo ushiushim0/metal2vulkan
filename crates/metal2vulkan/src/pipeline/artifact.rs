@@ -1984,6 +1984,16 @@ pub enum PrecisionNote {
     /// fast math at four lanes; under fast math Metal regroups the blend, unmeasured.
     /// Validation derives no tolerance from it.
     UnmeasuredFetchBlend,
+    /// A fragment function in a raster order group compiled without the fragment interlock that
+    /// orders it, on a device without one, under `RasterOrderGroupPolicy::Unordered`
+    /// (`lower::fragment::rog`): the group's accesses (to a buffer, a texture or a color input it
+    /// names, or an argument buffer's member) are the fragment's own, in whatever order the
+    /// device runs the fragments that cover one pixel, where Metal orders them in primitive order.
+    /// Where no two fragments of a pixel are in flight with accesses to one location of the group,
+    /// the results are Metal's; elsewhere a location may hold an earlier fragment's write, or a
+    /// read may see the value from before a later fragment's. Not bounded: validation derives no
+    /// tolerance from it.
+    UnorderedRasterOrderGroups,
 }
 
 /// The math mode of an entry's module, which decides, on a device whose `float` functions are

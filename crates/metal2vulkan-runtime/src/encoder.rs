@@ -450,6 +450,15 @@ impl EncoderCore {
         if begun {
             shared.counts.encoder_primary_begun_ahead();
         }
+        // M2V_ENCODER_BARRIER (set, not `0`; debugging): each encoder's commands begin with a
+        // barrier from every earlier write to every later access, in its own `VkCommandBuffer`,
+        // for a driver that leaves a cache stale across command buffers where the tracker plans
+        // none (completed work's writes, made visible only by a semaphore wait).
+        static ENCODER_BARRIER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *ENCODER_BARRIER.get_or_init(|| std::env::var_os("M2V_ENCODER_BARRIER").is_some_and(|v| v != "0")) {
+            // SAFETY: `raw` is recording, under the state lock, and only this encoder records it.
+            unsafe { crate::tracker::Barrier::everything().record(shared.vk(), raw) };
+        }
         // The first encoder of a timed command buffer writes its start first (`gpu_time.rs`).
         command_buffer.open_start(&mut state, raw);
         state.encoder_open = true;

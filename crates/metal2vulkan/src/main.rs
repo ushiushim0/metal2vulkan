@@ -322,8 +322,14 @@ fn compile(args: &Args, device: &Device, library: &Library) -> Result<Compiled, 
             }
             let vertex = with_constants(function, &constants);
             let mut descriptor = RenderPipelineDescriptor::new(StageSource::Function(vertex));
+            // Local debugging (henge-android): M2V_FRAGMENT_LIBRARY names a second metallib to take
+            // the fragment function from. Not for upstream.
+            let other = std::env::var("M2V_FRAGMENT_LIBRARY").ok().map(|p| {
+                Library::parse(&fs::read(p).expect("M2V_FRAGMENT_LIBRARY unreadable")).expect("fragment library")
+            });
+            let frag_library = other.as_ref().unwrap_or(library);
             if let Some(name) = &args.fragment {
-                let fragment = library
+                let fragment = frag_library
                     .function(name)
                     .map_err(|e| Failure::detailed("no such fragment function", e.to_string()))?;
                 if fragment.info().stage != FunctionStage::Fragment {

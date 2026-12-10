@@ -47,11 +47,16 @@ pub(crate) fn by_ends(policy: &DevicePolicy, driver: Option<DriverId>) -> bool {
 
 /// Whether the driver is measured to run the kernel submissions of one queue one after another,
 /// with or without a barrier between them (the module docs).
+///
+/// `M2V_BATCH_ENDS` (set, not `0`): any driver, as those (every batch ends with
+/// [`Barrier::to_all`], so a later batch takes nothing an earlier one left unwritten).
 fn ends_order(driver: Option<DriverId>) -> bool {
-    matches!(
-        driver,
-        Some(DriverId::INTEL_OPEN_SOURCE_MESA | DriverId::MESA_RADV | DriverId::NVIDIA_PROPRIETARY)
-    )
+    static FORCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FORCED.get_or_init(|| std::env::var_os("M2V_BATCH_ENDS").is_some_and(|v| v != "0"))
+        || matches!(
+            driver,
+            Some(DriverId::INTEL_OPEN_SOURCE_MESA | DriverId::MESA_RADV | DriverId::NVIDIA_PROPRIETARY)
+        )
 }
 
 /// The barrier that ends each batch of a device that orders its batches `by_ends` or not.

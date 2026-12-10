@@ -117,6 +117,15 @@ pub(super) fn cleared(layout: &PassLayout, extent: [u32; 2], called: bool) -> [u
 }
 
 /// Whether Metal's `store` keeps an attachment's texels.
+/// `M2V_SHADOW_WHOLE` (set): a render pass copies its shadowed attachments back whole, as if its
+/// draws reached every texel, never only inside their scissors nor nothing for a pass judged to
+/// draw nothing (a stale region left in a texture over a buffer, such as a window server's frame
+/// it redraws only in part, would stay there).
+pub(super) fn whole_copies() -> bool {
+    static WHOLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *WHOLE.get_or_init(|| std::env::var_os("M2V_SHADOW_WHOLE").is_some_and(|v| v != "0"))
+}
+
 pub(super) fn stores(store: StoreAction) -> bool {
     matches!(
         store,

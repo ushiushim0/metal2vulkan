@@ -61,6 +61,11 @@ pub(crate) struct StageObject {
     pub(super) stage: vk::ShaderStageFlags,
     pub(super) module: Arc<ShaderModule>,
     pub(super) entry: CString,
+    /// The stage's words where a `Workgroup` array's length is a specialization constant (the
+    /// threadgroup arena of a kernel with `setThreadgroupMemoryLength` regions or an imageblock):
+    /// each compute pipeline of it is made from a module of these words whose constants' defaults
+    /// are that pipeline's values ([`baked_spirv`]).
+    pub(super) spec_sized_workgroup: Option<Arc<[u32]>>,
 }
 
 /// The immutable samplers of a layout, one per binding that bakes one, in the layout's order of
@@ -214,6 +219,191 @@ impl StageObject {
     }
 }
 
+// Henge-android (not upstream): Adreno's driver (Adreno 830, Galaxy Z Fold7) gives a `Workgroup`
+// array whose length is a specialization constant, or an `OpSpecConstantOp` of them, the storage
+// of the constants' defaults, not of the pipeline's specialization: past that the array's words
+// alias. A kernel's arena (`metal2vulkan::memory::arena`) is such an array, its length the
+// static part plus `SpecKey::TgLength` regions and the imageblock, all 0 by default: an
+// imageblock of 32 by 32 cells read back one cell for all (CoreAnimation's
+// `variable_blur_copy_base_mip_compute`, the Liquid Glass backdrop, in flat 32 by 32 blocks). A
+// pipeline of such a stage is made from words whose defaults are its values; on any other driver
+// that changes nothing it does.
+
+const OP_DECORATE: u32 = 71;
+const OP_TYPE_ARRAY: u32 = 28;
+const OP_TYPE_POINTER: u32 = 32;
+const OP_SPEC_CONSTANT: u32 = 50;
+const OP_SPEC_CONSTANT_OP: u32 = 52;
+const DECORATION_SPEC_ID: u32 = 1;
+const STORAGE_WORKGROUP: u32 = 4;
+
+/// The instructions of SPIR-V `words` after the header: (word offset, opcode, word count).
+fn instructions(words: &[u32]) -> impl Iterator<Item = (usize, u32, usize)> + '_ {
+    let mut at = 5;
+    std::iter::from_fn(move || {
+        let first = *words.get(at)?;
+        let count = (first >> 16) as usize;
+        if count == 0 || at + count > words.len() {
+            return None;
+        }
+        let here = at;
+        at += count;
+        Some((here, first & 0xffff, count))
+    })
+}
+
+/// Whether a `Workgroup` pointer of SPIR-V `words` points at an array whose length is a
+/// specialization constant or an `OpSpecConstantOp`.
+fn spec_sized_workgroup(words: &[u32]) -> bool {
+    let mut spec = std::collections::HashSet::new();
+    let mut arrays = std::collections::HashSet::new();
+    for (at, op, count) in instructions(words) {
+        match op {
+            OP_SPEC_CONSTANT | OP_SPEC_CONSTANT_OP if count >= 3 => {
+                spec.insert(words[at + 2]);
+            }
+            OP_TYPE_ARRAY if count == 4 && spec.contains(&words[at + 3]) => {
+                arrays.insert(words[at + 1]);
+            }
+            OP_TYPE_POINTER
+                if count == 4
+                    && words[at + 2] == STORAGE_WORKGROUP
+                    && arrays.contains(&words[at + 3]) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// SPIR-V `words` specialized as `specialization` says, in the words themselves: each 32-bit or
+/// bool specialization constant's default its value, and each `OpSpecConstantOp` of known
+/// constants a plain constant of its result (a default alone is not enough: Adreno sizes an array
+/// of an `OpSpecConstantOp` length wrongly whatever the defaults).
+fn baked_spirv(words: &[u32], specialization: &SpecializationKey) -> Vec<u32> {
+    use std::collections::HashMap;
+    const OP_TYPE_BOOL: u32 = 20;
+    const OP_TYPE_INT: u32 = 21;
+    const OP_CONSTANT_TRUE: u32 = 41;
+    const OP_CONSTANT_FALSE: u32 = 42;
+    const OP_CONSTANT: u32 = 43;
+    const OP_SPEC_CONSTANT_TRUE: u32 = 48;
+    const OP_SPEC_CONSTANT_FALSE: u32 = 49;
+    let mut spec_ids = HashMap::new();
+    for (at, op, count) in instructions(words) {
+        if op == OP_DECORATE && count == 4 && words[at + 2] == DECORATION_SPEC_ID {
+            spec_ids.insert(words[at + 1], words[at + 3]);
+        }
+    }
+    // The pipeline's value of the constant of SpecId `id`, as one word.
+    let supplied = |id: u32| -> Option<u32> {
+        let e = specialization.entries.iter().find(|e| e.constant_id == id)?;
+        let bytes = specialization
+            .data
+            .get(e.offset as usize..(e.offset + e.size) as usize)?;
+        match bytes.len() {
+            1 => Some(u32::from(bytes[0])),
+            4 => Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])),
+            _ => None,
+        }
+    };
+    // The 32-bit integer and the bool types, and the value of each scalar constant known.
+    let (mut ints, mut bools) = (Vec::new(), Vec::new());
+    let mut value: HashMap<u32, u32> = HashMap::new();
+    let mut out = Vec::with_capacity(words.len());
+    out.extend_from_slice(&words[..5.min(words.len())]);
+    for (at, op, count) in instructions(words) {
+        let ins = &words[at..at + count];
+        match op {
+            OP_TYPE_INT if count == 4 && ins[2] == 32 => ints.push(ins[1]),
+            OP_TYPE_BOOL if count == 2 => bools.push(ins[1]),
+            OP_CONSTANT if count == 4 && ints.contains(&ins[1]) => {
+                value.insert(ins[2], ins[3]);
+            }
+            OP_CONSTANT_TRUE | OP_CONSTANT_FALSE if count == 3 => {
+                value.insert(ins[2], u32::from(op == OP_CONSTANT_TRUE));
+            }
+            // A specialization constant keeps its decoration, its default the pipeline's value.
+            OP_SPEC_CONSTANT if count == 4 && ints.contains(&ins[1]) => {
+                let v = spec_ids.get(&ins[2]).and_then(|&id| supplied(id)).unwrap_or(ins[3]);
+                value.insert(ins[2], v);
+                out.extend_from_slice(&[ins[0], ins[1], ins[2], v]);
+                continue;
+            }
+            OP_SPEC_CONSTANT_TRUE | OP_SPEC_CONSTANT_FALSE if count == 3 => {
+                let default = u32::from(op == OP_SPEC_CONSTANT_TRUE);
+                let v = spec_ids.get(&ins[2]).and_then(|&id| supplied(id)).unwrap_or(default);
+                let v = u32::from(v != 0);
+                value.insert(ins[2], v);
+                let op = if v != 0 { OP_SPEC_CONSTANT_TRUE } else { OP_SPEC_CONSTANT_FALSE };
+                out.extend_from_slice(&[(3 << 16) | op, ins[1], ins[2]]);
+                continue;
+            }
+            // An operation on constants all known: a plain constant of its result.
+            OP_SPEC_CONSTANT_OP if count >= 5 => {
+                let (ty, id, opcode) = (ins[1], ins[2], ins[3]);
+                let operands: Option<Vec<u32>> =
+                    ins[4..].iter().map(|o| value.get(o).copied()).collect();
+                let folded = operands.and_then(|v| fold_spec_op(opcode, &v));
+                match folded {
+                    Some(v) if ints.contains(&ty) => {
+                        value.insert(id, v);
+                        out.extend_from_slice(&[(4 << 16) | OP_CONSTANT, ty, id, v]);
+                        continue;
+                    }
+                    Some(v) if bools.contains(&ty) => {
+                        value.insert(id, u32::from(v != 0));
+                        let op = if v != 0 { OP_CONSTANT_TRUE } else { OP_CONSTANT_FALSE };
+                        out.extend_from_slice(&[(3 << 16) | op, ty, id]);
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        out.extend_from_slice(ins);
+    }
+    out
+}
+
+/// `OpSpecConstantOp` operation `opcode` on 32-bit integer or bool (0 or 1) operands, where it is
+/// one the lowering makes.
+fn fold_spec_op(opcode: u32, v: &[u32]) -> Option<u32> {
+    Some(match (opcode, v) {
+        (128, &[a, b]) => a.wrapping_add(b),
+        (130, &[a, b]) => a.wrapping_sub(b),
+        (132, &[a, b]) => a.wrapping_mul(b),
+        (134, &[a, b]) if b != 0 => a / b,
+        (137, &[a, b]) if b != 0 => a % b,
+        (194, &[a, b]) => a.checked_shr(b).unwrap_or(0),
+        (196, &[a, b]) => a.checked_shl(b).unwrap_or(0),
+        (197, &[a, b]) => a | b,
+        (198, &[a, b]) => a ^ b,
+        (199, &[a, b]) => a & b,
+        (200, &[a]) => !a,
+        (166, &[a, b]) => u32::from(a != 0 || b != 0),
+        (167, &[a, b]) => u32::from(a != 0 && b != 0),
+        (168, &[a]) => u32::from(a == 0),
+        (169, &[c, a, b]) => {
+            if c != 0 {
+                a
+            } else {
+                b
+            }
+        }
+        (170, &[a, b]) => u32::from(a == b),
+        (171, &[a, b]) => u32::from(a != b),
+        (172, &[a, b]) => u32::from(a > b),
+        (174, &[a, b]) => u32::from(a >= b),
+        (176, &[a, b]) => u32::from(a < b),
+        (178, &[a, b]) => u32::from(a <= b),
+        _ => return None,
+    })
+}
+
 /// One `VkShaderModule`: the device's module of its SPIR-V, shared by every variant whose stage
 /// has those exact words ([`ShaderModules`]), or a host step's own. It keeps no device functions
 /// and has no destroying `Drop`: a holder's `Arc` is a share, and only the device's map destroys
@@ -342,6 +532,20 @@ pub(crate) fn shader_module(
 ) -> Result<Arc<ShaderModule>, Error> {
     let shared = device.shared();
     let program = program_call();
+    // Henge-android debugging (not upstream): M2V_SPV_DIR=DIR saves each module as DIR/DIGEST.spv
+    // and makes DIR/DIGEST.override.spv's words in its place where that file exists.
+    let override_words: Option<Vec<u32>> = std::env::var("M2V_SPV_DIR").ok().and_then(|dir| {
+        let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+        let base = format!("{dir}/{hex}");
+        if !std::path::Path::new(&format!("{base}.spv")).exists() {
+            let _ = std::fs::create_dir_all(&dir);
+            let bytes: Vec<u8> = spirv.iter().flat_map(|w| w.to_le_bytes()).collect();
+            let _ = std::fs::write(format!("{base}.spv"), bytes);
+        }
+        let b = std::fs::read(format!("{base}.override.spv")).ok()?;
+        Some(b.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect())
+    });
+    let spirv: &[u32] = override_words.as_deref().unwrap_or(spirv);
     // The lock is held across the creation, so two of the program's calls never make two
     // modules of the same words; `vkCreateShaderModule` copies the words and compiles nothing.
     let mut modules = lock(&shared.shader_modules);
@@ -662,6 +866,8 @@ impl VariantObjects {
                 stage: stage.stage.into(),
                 module,
                 entry,
+                spec_sized_workgroup: spec_sized_workgroup(&stage.spirv)
+                    .then(|| Arc::clone(&stage.spirv)),
             });
         }
         if push_set_zero {
@@ -989,11 +1195,25 @@ impl VariantObjects {
         let spec = vk::SpecializationInfo::default()
             .map_entries(&map)
             .data(&c.specialization.data);
+        // A stage whose arena's length is specialized: a module of its words with this pipeline's
+        // values as their defaults (`baked_spirv`), destroyed once the pipeline is made.
+        let baked = match (&c.object.spec_sized_workgroup, map.is_empty()) {
+            (Some(words), false) => {
+                let words = baked_spirv(words, c.specialization);
+                let info = vk::ShaderModuleCreateInfo::default().code(&words);
+                // SAFETY: the code is live SPIR-V words for the call.
+                Some(
+                    unsafe { self.device.shared().vk().create_shader_module(&info, None) }
+                        .map_err(vulkan)?,
+                )
+            }
+            _ => None,
+        };
         let mut subgroup = vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo::default()
             .required_subgroup_size(c.required_subgroup_size.unwrap_or(0));
         let mut stage = vk::PipelineShaderStageCreateInfo::default()
             .stage(vk::ShaderStageFlags::COMPUTE)
-            .module(c.object.module())
+            .module(baked.unwrap_or_else(|| c.object.module()))
             .name(&c.object.entry)
             .flags(c.stage_flags);
         if !map.is_empty() {
@@ -1057,8 +1277,12 @@ impl VariantObjects {
                     .then(|| crate::shader_cache::found_in_cache(&whole, &stage))
                     .flatten();
                 (made, found)
-            })
-            .map_err(|(_, error)| vulkan(error))?;
+            });
+        if let Some(module) = baked {
+            // SAFETY: the module's one use, the pipeline's creation, has returned.
+            unsafe { shared.vk().destroy_shader_module(module, None) };
+        }
+        let created = created.map_err(|(_, error)| vulkan(error))?;
         let created_in = started.elapsed();
         drop(leader);
         drop(turn);

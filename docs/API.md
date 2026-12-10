@@ -2861,6 +2861,16 @@ bound.
   missing lane zero), and stores the result by the device's sRGB encode (`DevicePackConversion`),
   Metal's blend without fast math at four lanes; under fast math Metal regroups the blend,
   unmeasured.
+- `metal2vulkan-degrade-unordered-raster-order-groups` (precision).
+  `PrecisionNote::UnorderedRasterOrderGroups`: A fragment function in a raster order group, on a
+  device without the fragment interlock that orders it, compiled unordered under
+  `raster_order_groups = RasterOrderGroupPolicy::Unordered` (the default refuses it): the group's
+  accesses are the fragment's own, in whatever order the device runs the fragments that cover one
+  pixel. Where no two fragments of a pixel are in flight with accesses to one location of the group,
+  the results are Metal's; elsewhere a location may hold an earlier fragment's write, or a read may
+  see the value from before a later fragment's. A function that also needs the interlock for an
+  imageblock, an attachment fetched in the storage form or a shader-side stencil's shadow is refused
+  under either value. Not bounded.
 - `metal2vulkan-degrade-fp8-value` (precision). `PrecisionNote::Fp8Value`: An 8-bit float converts
   to an integer from the format's documented value with Metal's saturating float-to-integer rule,
   where Metal's device here answers otherwise: Metal on Apple M3 compiles these reads but extends

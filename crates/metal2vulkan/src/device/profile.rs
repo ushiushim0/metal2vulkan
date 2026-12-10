@@ -455,6 +455,8 @@ pub struct ProfileFields {
     pub isolation: GuestIsolation,
     /// How a fast-math `half` chain rounds without `shaderFloat16` (`DevicePolicy::half_chains`).
     pub half_chains: crate::device::HalfChainPolicy,
+    /// A raster order group on a device without the interlock (`DevicePolicy::raster_order_groups`).
+    pub raster_order_groups: crate::device::RasterOrderGroupPolicy,
     pub leaf: LeafCaps,
     pub subgroup: SubgroupModel,
     pub images: ImageCaps,

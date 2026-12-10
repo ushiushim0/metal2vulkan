@@ -7,7 +7,7 @@
 
 use crate::device::{
     BatchOrderPolicy, CompletionPolicy, DevicePolicy, HalfChainPolicy, HeapCompressionPolicy,
-    HostPageTexturePolicy, PipelineWaitPolicy, RenderLoweringPolicy,
+    HostPageTexturePolicy, PipelineWaitPolicy, RasterOrderGroupPolicy, RenderLoweringPolicy,
 };
 use crate::pipeline::PrecisionNote;
 use std::collections::BTreeSet;
@@ -70,8 +70,10 @@ fn choices() -> Vec<Choice> {
         pipeline_waits: _,
         pipeline_creation_wait: _,
         pipeline_commit_wait: _,
-        // The translator's: how a `half` chain rounds without `shaderFloat16`.
+        // The translator's: how a `half` chain rounds without `shaderFloat16`, and what a raster
+        // order group compiles to without the interlock.
         half_chains: _,
+        raster_order_groups: _,
     } = p;
     vec![
         choice!(p.heap_compression: HeapCompressionPolicy { Compressed, Uncompressed }),
@@ -80,6 +82,7 @@ fn choices() -> Vec<Choice> {
         choice!(p.render_lowering: RenderLoweringPolicy { AtCall, Worker }),
         choice!(p.host_page_textures: HostPageTexturePolicy { InPlace, Shadow }),
         choice!(p.half_chains: HalfChainPolicy { AtExits, EachOperation }),
+        choice!(p.raster_order_groups: RasterOrderGroupPolicy { Refuse, Unordered }),
         choice!(p.pipeline_waits: PipelineWaitPolicy { Bounded, Exact }),
     ]
 }
@@ -136,6 +139,7 @@ fn notes() -> Vec<(&'static str, Ledger)> {
             FunctionStorageAssumed,
             ColorAttachmentGroups,
             FastMathRewrites,
+            UnorderedRasterOrderGroups,
         ],
         Elsewhere: [
             HalfOutputPrecision,

@@ -55,6 +55,10 @@ pub struct DevicePolicy {
     /// without `shaderFloat16`, rounds where a value leaves it (the default) or at each operation.
     /// Changes emitted code: the profile carries it.
     pub half_chains: HalfChainPolicy,
+    /// Whether a fragment function in a raster order group, on a device without the fragment
+    /// interlock that orders it, is refused (the default) or compiled unordered. Changes emitted
+    /// code: the profile carries it.
+    pub raster_order_groups: RasterOrderGroupPolicy,
     /// Whether a render or compute state's creation, and a committed command buffer, wait a
     /// bound for a pipeline the driver is still making, the command buffer then dropping the
     /// draws and dispatches whose pipeline is not made (the default), or until it is made. The
@@ -94,6 +98,7 @@ impl DevicePolicy {
         render_lowering: RenderLoweringPolicy::AtCall,
         host_page_textures: HostPageTexturePolicy::InPlace,
         half_chains: HalfChainPolicy::AtExits,
+        raster_order_groups: RasterOrderGroupPolicy::Refuse,
         pipeline_waits: PipelineWaitPolicy::Bounded,
         pipeline_creation_wait: Duration::from_millis(4500),
         pipeline_commit_wait: Duration::from_millis(4500),
@@ -109,6 +114,7 @@ impl DevicePolicy {
     /// ([`RenderLoweringPolicy::AtCall`]), every texture over host pages a shadow, whose
     /// copies touch its texels alone ([`HostPageTexturePolicy::Shadow`]), each `half`
     /// operation rounded on a device without `shaderFloat16` ([`HalfChainPolicy::EachOperation`]),
+    /// a raster order group the device cannot order refused ([`RasterOrderGroupPolicy::Refuse`]),
     /// and a render state's predicted pipeline made at its creation, each draw's pipeline waited
     /// for until it is made ([`PipelineWaitPolicy::Exact`]). Every other field is kept.
     pub const fn exact_answers(self) -> DevicePolicy {
@@ -119,6 +125,7 @@ impl DevicePolicy {
             render_lowering: RenderLoweringPolicy::AtCall,
             host_page_textures: HostPageTexturePolicy::Shadow,
             half_chains: HalfChainPolicy::EachOperation,
+            raster_order_groups: RasterOrderGroupPolicy::Refuse,
             pipeline_waits: PipelineWaitPolicy::Exact,
             ..self
         }
@@ -292,6 +299,34 @@ pub enum HalfChainPolicy {
     AtExits,
     /// Every operation's result rounded to `half`, as the AIR computes it.
     EachOperation,
+}
+
+/// What a fragment function in a raster order group compiles to on a device whose profile has no
+/// fragment interlock that orders it (`fragmentShaderPixelInterlock`, or
+/// `fragmentShaderSampleInterlock` for a function that runs at sample rate): Metal orders the
+/// group's accesses between the fragments that cover one pixel, in primitive order, and Vulkan
+/// orders a fragment shader's memory accesses so only inside the interlock's critical section.
+/// Only a function whose groups are its sole need of the interlock takes this choice: one with an
+/// imageblock, an attachment it fetches in the interlocked storage form, or a shader-side
+/// stencil's shadow is refused under either value, as each reads back what an earlier fragment of
+/// the pixel wrote. A device with the interlock orders every such function under either value.
+/// Changes emitted code: the profile carries it.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum RasterOrderGroupPolicy {
+    /// Refused (the default): `Unsupported{RasterOrderGroups, AnyOf[[FragmentShaderPixelInterlock],
+    /// ...]}`, as every device without the interlock answers.
+    #[default]
+    Refuse,
+    /// Compiled without the critical section: the group's accesses are the fragment's own, in
+    /// whatever order the device runs the fragments that cover one pixel. Where no two fragments
+    /// of a pixel are in flight with accesses to one location of the group (the usual case: the
+    /// draws of a pass do not overlap, or the later one reads nothing the earlier one writes and
+    /// the two write alike), the results are Metal's; elsewhere a location may hold an earlier
+    /// fragment's write or read a value from before a later one's. Recorded
+    /// `PrecisionNote::UnorderedRasterOrderGroups`.
+    Unordered,
 }
 
 /// How long the runtime waits for a draw's `VkPipeline` the driver is still making. Metal makes a

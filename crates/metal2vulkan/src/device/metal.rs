@@ -238,7 +238,12 @@ fn unsupported_features(profile: &DeviceProfile) -> Vec<Unsupported> {
             vec![profile.addressed_needs()],
         ));
     }
-    if !f.fragment.pixel_interlock && !f.fragment.sample_interlock {
+    // Under `RasterOrderGroupPolicy::Unordered` a device without the interlock compiles a group's
+    // function unordered (`lower::fragment::rog`), noted: not a gap.
+    if !f.fragment.pixel_interlock
+        && !f.fragment.sample_interlock
+        && f.raster_order_groups == crate::device::RasterOrderGroupPolicy::Refuse
+    {
         out.push(Unsupported::needs_any_of(
             Feature::RasterOrderGroups,
             vec![

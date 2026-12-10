@@ -27,6 +27,9 @@ use crate::error::{Capability, DescriptorError, DriverDeviation, Error, Feature,
 use crate::pipeline::sym::Stage;
 use crate::vk;
 
+/// Qualcomm's PCI vendor id (`VkPhysicalDeviceProperties::vendorID` of an Adreno GPU).
+const QUALCOMM_VENDOR_ID: u32 = 0x5143;
+
 /// A device the core translates for: its profile, the Metal properties the consumer reports to
 /// the guest, and the policy it was created with. Cheap to clone; `Send + Sync`.
 #[derive(Clone, Debug)]
@@ -310,6 +313,7 @@ fn derive_fields(
         containment,
         isolation: policy.isolation,
         half_chains: policy.half_chains,
+        raster_order_groups: policy.raster_order_groups,
         leaf,
         subgroup: subgroup_model(desc, deviates(DriverDeviation::MetalVertexSimdgroups)),
         images,
@@ -341,11 +345,16 @@ fn derive_fields(
             NanEncoding::Native
         },
         // The planes of a two-plane YCbCr texture read in place where the GPU reads host memory
-        // with no bus between: an integrated GPU's, a CPU device's.
+        // with no bus between: an integrated GPU's, a CPU device's. Not on Qualcomm's Adreno: its
+        // driver runs the in-place sample's conversion (`lower::sampler::in_place`) with every
+        // texel's green 0 or far below (Adreno 830 on a Galaxy Z Fold7, a 3840x2160
+        // `YCBCR10_420_2P` wallpaper and constant planes alike, nearest and linear, `float` and
+        // `half`), where its read of the texture's converted image is right at every texel
+        // measured: the texture keeps that image there (`WorkCounts::ycbcr_images_kept_device`).
         ycbcr_in_place: matches!(
             desc.device_type,
             Some(vk::PhysicalDeviceType::INTEGRATED_GPU | vk::PhysicalDeviceType::CPU)
-        ),
+        ) && desc.vendor_id != QUALCOMM_VENDOR_ID,
         // The device's measured value, keyed on its identity as the workarounds are, or the floor.
         function_storage: function_storage::of(desc),
         // The measured deviations, one per pipeline kind; unmeasured, Vulkan's rule, the device's

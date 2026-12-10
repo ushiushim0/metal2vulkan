@@ -433,9 +433,10 @@ impl RenderLowering {
             && instance.kept.is_some()
             && instance.reformats.is_empty()
             && instance.pieces.is_empty();
-        let bound = alone.then(|| instance.drawn.bounds()).flatten();
+        let bound = (alone && !clear_reach::whole_copies()).then(|| instance.drawn.bounds()).flatten();
         let reach = clear_reach::PassReach::of(&self.layout, self.called, self.drew);
         let area = match reach {
+            _ if clear_reach::whole_copies() => None,
             clear_reach::PassReach::Draws => self.drawn.bounds(),
             clear_reach::PassReach::Nothing | clear_reach::PassReach::Every => None,
         };

@@ -4889,13 +4889,13 @@ impl RenderLowering {
                     // stand-ins' copies write its colors' every texel.
                     let alone =
                         index > 0 && instance.reformats.is_empty() && instance.pieces.is_empty();
-                    let bound = alone.then(|| instance.drawn.bounds()).flatten();
+                    let bound = (alone && !clear_reach::whole_copies()).then(|| instance.drawn.bounds()).flatten();
                     order.push((&instance.shadows, bound, false));
                 }
                 let after = dispatches.iter().filter(|d| d.after == index + 1);
                 order.extend(after.map(|dispatch| (&dispatch.shadows, None, true)));
             }
-            let reached = reach != clear_reach::PassReach::Nothing;
+            let reached = reach != clear_reach::PassReach::Nothing || clear_reach::whole_copies();
             // A pass whose draws reach tiles changes the colors the encoder set to load inside
             // its draws' scissors alone (`render/shadows.rs`), whichever tiles it reaches: one
             // that reaches every tile (an attachment it clears and stores) loads and stores
@@ -4904,6 +4904,7 @@ impl RenderLowering {
             // into one among them (`clear_reach::ReachClears`), and no load the encoder set to
             // `Load` turns into `Clear`.
             let drawn_bounds = match reach {
+                _ if clear_reach::whole_copies() => None,
                 clear_reach::PassReach::Draws | clear_reach::PassReach::Every => drawn.bounds(),
                 clear_reach::PassReach::Nothing => None,
             };
@@ -7118,6 +7119,28 @@ impl RenderLowering {
                                 .is_empty();
                             let writes = linear_attachment::writes(colors);
                             let writes = linear_attachment::pass_writes(&writes, &routing, zeroed);
+                            // Debugging (M2V_DRAW_LOG): a draw of a pass with a linear color, as
+                            // the encoder sees it.
+                            if draw_log() {
+                                let linear = self.layout.colors.iter().flatten().any(|c| c.target.texture.linear_image().unwrap_or(false));
+                                if linear {
+                                    let cs: Vec<String> = (self.layout.colors.iter().enumerate())
+                                        .filter_map(|(i, c)| c.as_ref().map(|c| format!(
+                                            "c{i} {:?} linear {:?} memoryless {} stand_in {} {:?}/{:?}",
+                                            c.target.format, c.target.texture.linear_image().ok(), c.memoryless,
+                                            c.stand_in.is_some(), c.load, c.store)))
+                                        .collect();
+                                    let st: Vec<String> = colors.iter().enumerate()
+                                        .filter_map(|(i, a)| a.as_ref().map(|a| format!("s{i} mask {:?} blend {}", a.write_mask, a.blend.is_some())))
+                                        .collect();
+                                    eprintln!(
+                                        "m2v-draw: [{}] state [{}] routing {routing:?} zeroed {zeroed} writes {:?} rects {:?} passes {}",
+                                        cs.join("; "), st.join("; "), &writes[..self.layout.colors.len().min(writes.len())],
+                                        rects.iter().map(|r| (r.offset.x, r.offset.y, r.extent.width, r.extent.height)).collect::<Vec<_>>(),
+                                        self.passes.len()
+                                    );
+                                }
+                            }
                             self.coverage.add(&writes, rects)
                         }
                         _ => self.coverage.everywhere(),
@@ -7877,11 +7900,24 @@ impl RenderLowering {
         let unheld_writes = (self.current.inline || deciding)
             && self.writes_memoryless(&pipeline, routing, zeroes_colors);
         let first_write = self.current.inline && unheld_writes;
+        // On Qualcomm Adreno (measured on Adreno 830), `VK_EXT_rasterization_order_attachment_access`
+        // does not keep `subpassLoad` input-attachment reads coherent with an earlier draw's color
+        // writes in the same render pass instance (even with a `BY_REGION` self-dependency barrier,
+        // CoreAnimation's multi-draw `Bdfu` SDF atlas reads stale/corrupted GMEM texels). Split
+        // into a new render pass instance before a framebuffer-fetching draw whenever an earlier
+        // draw already recorded into the current instance (`M2V_INPUT_FETCH_SPLIT=0` disables).
+        let input_fetch_split = self.layout.fetch_inputs
+            && !fetched.is_empty()
+            && self.current.recorded
+            && device.properties().description.driver_id
+                == Some(metal2vulkan::vk::DriverId::QUALCOMM_PROPRIETARY)
+            && input_fetch_split_enabled();
         let (next, stood) = self.next_instance(
             (&fetched, Some(&pipeline)),
             (stencil_use.is_some(), tests_use.is_some()),
             views,
-            (ordered || after_barrier || apart || first_write) && !self.replaying,
+            (ordered || after_barrier || apart || first_write || input_fetch_split)
+                && !self.replaying,
             hidden,
             &routing.locations,
             &reformats,
@@ -11951,4 +11987,32 @@ mod tests {
             );
         }
     }
+}
+
+/// Debugging: M2V_DRAW_LOG names a file: while it exists (looked at twice a second), each draw
+/// of a pass with a linear color is logged (`render.rs`'s coverage), up to 4000 of them.
+fn draw_log() -> bool {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static PATH: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
+    static STATE: std::sync::Mutex<Option<(std::time::Instant, bool)>> = std::sync::Mutex::new(None);
+    static N: AtomicU32 = AtomicU32::new(0);
+    let Some(path) = PATH.get_or_init(|| std::env::var_os("M2V_DRAW_LOG")) else { return false };
+    let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let now = std::time::Instant::now();
+    let on = match *st {
+        Some((at, on)) if now.duration_since(at).as_millis() < 500 => on,
+        _ => {
+            let on = std::path::Path::new(path).exists();
+            *st = Some((now, on));
+            on
+        }
+    };
+    on && N.fetch_add(1, Ordering::Relaxed) < 4000
+}
+
+/// Whether a framebuffer-fetching draw through input attachments splits its render pass instance
+/// after an earlier draw on Qualcomm Adreno (default `true`; set `M2V_INPUT_FETCH_SPLIT=0` to disable).
+fn input_fetch_split_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("M2V_INPUT_FETCH_SPLIT").is_none_or(|v| v != "0"))
 }

@@ -35,13 +35,21 @@
 //! multisampled target would leave two fragments covering disjoint samples of one pixel unordered,
 //! so there it is not used. Otherwise the function is refused
 //! `Unsupported{RasterOrderGroups, AnyOf[[FragmentShaderPixelInterlock], ...]}`.
+//!
+//! **Unordered** ([`group_mode`]). Under `RasterOrderGroupPolicy::Unordered`, a function whose
+//! groups are its only need of the interlock (no imageblock, no attachment fetched in the storage
+//! form, no shader-side stencil's shadow) compiles on a device without one as a function outside
+//! any group: no critical section, its accesses the fragment's own, unordered between the fragments
+//! of a pixel. It records `PrecisionNote::UnorderedRasterOrderGroups`.
 
 use std::collections::BTreeSet;
 
 use crate::air::abi::{MemberKind, OutputRole, ParamRole, StructRef};
 use crate::air::Entry;
 use crate::device::requirements::VkFeature;
+use crate::device::RasterOrderGroupPolicy;
 use crate::error::{Capability, Error, Feature, Unsupported};
+use crate::pipeline::PrecisionNote;
 use crate::lower::select::SelectCx;
 use crate::lower::stage_io::IoObject;
 use crate::pipeline::sym::Stage;
@@ -170,4 +178,21 @@ pub(super) fn mode(cx: &SelectCx<'_>) -> Result<ExecMode, Error> {
         vec![pixel]
     };
     Err(Unsupported::needs_any_of(Feature::RasterOrderGroups, alternatives).into())
+}
+
+/// The interlock mode of a function whose raster order groups are its only need of one: its
+/// [`mode`], or, on a device without the interlock under `RasterOrderGroupPolicy::Unordered`, none
+/// (the module docs' **Unordered**), recorded `PrecisionNote::UnorderedRasterOrderGroups`.
+pub(super) fn group_mode(cx: &mut SelectCx<'_>) -> Result<Option<ExecMode>, Error> {
+    match mode(cx) {
+        Ok(m) => Ok(Some(m)),
+        Err(_)
+            if cx.stage == Stage::Fragment
+                && cx.profile.fields().raster_order_groups == RasterOrderGroupPolicy::Unordered =>
+        {
+            cx.precision.insert(PrecisionNote::UnorderedRasterOrderGroups);
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
 }

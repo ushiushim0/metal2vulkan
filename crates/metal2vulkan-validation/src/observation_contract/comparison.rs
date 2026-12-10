@@ -160,6 +160,8 @@ impl UlpTable {
 ///   level.
 /// - `UnmeasuredFetchBlend`: unbounded until Metal readings bound its blend arithmetic for the
 ///   format: the shader's `float` blend is not Metal's, whose arithmetic for it is not measured.
+/// - `UnorderedRasterOrderGroups`: unbounded: a location two of a pixel's fragments reach at once
+///   may hold either one's write, which differs from Metal's by any amount.
 /// - `Fp8Value`: unbounded until a Metal device that implements 8-bit float conversions reads
 ///   them: Metal on Apple M3 returns the carrier byte's integer extension, which differs from the
 ///   format's value by any amount.
@@ -326,7 +328,8 @@ pub fn allowance(note: PrecisionNote) -> Allowance {
         | N::NativeMix
         | N::DevicePackConversion
         | N::DiscardDropsSimdgroupStores
-        | N::HelperBranchDropsSimdgroupStores => Allowance::Unbounded,
+        | N::HelperBranchDropsSimdgroupStores
+        | N::UnorderedRasterOrderGroups => Allowance::Unbounded,
     }
 }
 
