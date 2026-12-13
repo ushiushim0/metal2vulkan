@@ -5404,7 +5404,11 @@ impl Texture {
             Storage::Texels(texels)
             | Storage::Alias { texels, .. }
             | Storage::Shadow { texels, .. } => {
-                return texels.write(CALL, &image_region, &host, bytes.slice())
+                let res = texels.write(CALL, &image_region, &host, bytes.slice());
+                if res.is_ok() {
+                    texels.buffer.note_cpu_write();
+                }
+                return res;
             }
         };
         // A heap shadow's texels are the heap's bytes (but a two-plane texture's later levels').

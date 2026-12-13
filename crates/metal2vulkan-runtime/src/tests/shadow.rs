@@ -98,6 +98,7 @@ fn shadow_in(
         merge_scratch: ScratchSpares::default(),
         touched: AtomicU64::new(0),
         stood: AtomicU64::new(0),
+        cpu_epoch: None,
     })
 }
 
@@ -1437,6 +1438,7 @@ fn view_of(image: ResourceKey, levels: Range<u32>, layers: Range<u32>) -> Arc<Sh
         merge_scratch: ScratchSpares::default(),
         touched: AtomicU64::new(0),
         stood: AtomicU64::new(0),
+        cpu_epoch: None,
     })
 }
 

@@ -390,6 +390,7 @@ impl Device {
             merge_scratch: ScratchSpares::default(),
             touched: AtomicU64::new(0),
             stood: AtomicU64::new(0),
+            cpu_epoch: texels.buffer.explicit_cpu_epoch(),
         };
         Ok(Storage::Shadow {
             image: image.shared(),
@@ -703,6 +704,7 @@ impl Texture {
             merge_scratch: ScratchSpares::default(),
             touched: AtomicU64::new(0),
             stood: AtomicU64::new(0),
+            cpu_epoch: texels.buffer.explicit_cpu_epoch(),
         };
         Ok((image, copies))
     }
@@ -871,6 +873,7 @@ impl Texture {
             merge_scratch: ScratchSpares::default(),
             touched: AtomicU64::new(0),
             stood: AtomicU64::new(0),
+            cpu_epoch: texels.buffer.explicit_cpu_epoch(),
         };
         let storage = Storage::Shadow {
             image: image.shared(),

@@ -103,7 +103,9 @@ use std::time::{Duration, Instant};
 ///   measured above half their threads, and keep it. Never fewer than the four every host had
 ///   before.
 pub(crate) fn turns_for(threads: usize) -> usize {
-    if cfg!(target_vendor = "apple") {
+    if cfg!(target_os = "android") {
+        2
+    } else if cfg!(target_vendor = "apple") {
         APPLE_TURNS
     } else if threads >= WIDE_HOST {
         MOST_TURNS

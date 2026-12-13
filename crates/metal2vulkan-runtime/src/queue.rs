@@ -57,6 +57,7 @@ use super::contexts;
 use super::degradation::Degradation;
 use super::device::{lock, Device};
 use super::error::{Error, Invalid, Problem};
+use super::shadow::{QueueCarry, ShadowCarry};
 use super::texture::copy_images::CopyImages;
 use super::texture::kept_image::KeptImages;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -107,6 +108,9 @@ struct QueueShared {
     /// Its command buffers that completed with a GPU error they caused, which revoke it at the
     /// second (`command_buffer/revocation.rs`).
     errors: QueueErrors,
+    /// Clean whole shadows over explicit-CPU-write buffers carried from the last committed
+    /// command buffer on this queue, along with a monotonic sequence counter. Leaf lock.
+    shadow_carry: Mutex<(u64, QueueCarry)>,
 }
 
 /// A queue's slots: one per uncompleted command buffer, at most `max`.
@@ -283,6 +287,7 @@ impl Device {
             copy_images: CopyImages::default(),
             hangs: Arc::default(),
             errors: QueueErrors::default(),
+            shadow_carry: Mutex::new((0, QueueCarry::default())),
         }))
     }
 }
@@ -299,6 +304,34 @@ impl CommandQueue {
     /// `device`.
     pub fn device(&self) -> &Device {
         &self.0.device
+    }
+
+    pub(super) fn take_shadow_carry(&self) -> (u64, ShadowCarry) {
+        let mut g = lock(&self.0.shadow_carry);
+        (g.0, ShadowCarry::from_queue(std::mem::take(&mut g.1)))
+    }
+
+    pub(super) fn restore_uncommitted_carry(&self, seq: u64, carry: ShadowCarry) {
+        let mut g = lock(&self.0.shadow_carry);
+        if g.0 == seq && g.1.is_empty() {
+            g.1 = carry.to_queue();
+        } else {
+            g.0 = g.0.wrapping_add(1);
+            g.1 = QueueCarry::default();
+        }
+    }
+
+    pub(super) fn put_shadow_carry(&self, taken_seq: Option<u64>, next: Option<QueueCarry>) {
+        let mut g = lock(&self.0.shadow_carry);
+        let prev = g.0;
+        g.0 = prev.wrapping_add(1);
+        if taken_seq == Some(prev) {
+            if let Some(next) = next {
+                g.1 = next;
+                return;
+            }
+        }
+        g.1 = QueueCarry::default();
     }
 
     /// `commandBuffer`: a new command buffer of this queue. While the queue holds its

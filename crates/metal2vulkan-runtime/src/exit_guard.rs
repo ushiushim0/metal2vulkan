@@ -1003,7 +1003,7 @@ fn run_at_user_interactive() {
 /// Ask the scheduler to treat this thread as fully busy whenever it runs, and no thread it starts:
 /// a thread of the runtime's own that takes command buffers to their handlers
 /// ([`spawn_user_interactive`]), as macOS runs them at the user-interactive class.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn run_at_user_interactive() {
     // `SCHED_FLAG_RESET_ON_FORK`, `SCHED_FLAG_KEEP_PARAMS` and `SCHED_FLAG_UTIL_CLAMP_MIN`
     // (`<linux/sched.h>`).
@@ -1049,7 +1049,7 @@ fn run_at_user_interactive() {
 
 /// `struct sched_attr` of `sched_setattr(2)` and `sched_getattr(2)` (`<linux/sched/types.h>`), its
 /// 56-byte version, the first with the utilization clamps.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct SchedAttr {
@@ -1065,7 +1065,7 @@ pub(crate) struct SchedAttr {
     pub(crate) sched_util_max: u32,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 impl SchedAttr {
     /// Its size, which `size` states.
     const SIZE: u32 = std::mem::size_of::<SchedAttr>() as u32;
@@ -1107,7 +1107,7 @@ impl SchedAttr {
 }
 
 /// Nothing: no such hint here ([`run_at_user_interactive`] on macOS and Linux).
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "android")))]
 fn run_at_user_interactive() {}
 
 /// Whether this thread runs at the user-initiated quality of service or above: its class is

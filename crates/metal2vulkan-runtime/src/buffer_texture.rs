@@ -1138,6 +1138,7 @@ impl Texels {
             merge_scratch: ScratchSpares::default(),
             touched: AtomicU64::new(0),
             stood: AtomicU64::new(0),
+            cpu_epoch: self.buffer.explicit_cpu_epoch(),
         })
     }
 
@@ -1308,6 +1309,7 @@ impl Texels {
             merge_scratch: ScratchSpares::default(),
             touched: AtomicU64::new(0),
             stood: AtomicU64::new(0),
+            cpu_epoch: texels.buffer.explicit_cpu_epoch(),
         };
         texels.staged = Some(Arc::new(copies));
         let (offset, alignment) = (
@@ -1438,6 +1440,7 @@ impl Texels {
             merge_scratch: ScratchSpares::default(),
             touched: AtomicU64::new(0),
             stood: AtomicU64::new(0),
+            cpu_epoch: self.buffer.explicit_cpu_epoch(),
         })
     }
 

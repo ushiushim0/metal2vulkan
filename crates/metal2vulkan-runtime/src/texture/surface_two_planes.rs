@@ -240,6 +240,7 @@ impl Device {
             merge_scratch: ScratchSpares::default(),
             touched: AtomicU64::new(0),
             stood: AtomicU64::new(0),
+            cpu_epoch: texels.buffer.explicit_cpu_epoch(),
         };
         self.degrade(Degradation::ShadowedTexture, || {
             let [width, height, _] = layout.extent;

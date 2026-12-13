@@ -483,6 +483,7 @@ impl Device {
                     merge_scratch: ScratchSpares::default(),
                     touched: AtomicU64::new(0),
                     stood: AtomicU64::new(0),
+                    cpu_epoch: None,
                 };
                 Owner::ViewShadow(Box::new(ViewShadow {
                     placement,

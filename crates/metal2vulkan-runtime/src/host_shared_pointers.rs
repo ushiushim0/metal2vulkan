@@ -107,7 +107,7 @@ impl SharedPages {
     }
 
     /// The mapping's flags and file: a `memfd` of `length` bytes on Linux.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn backing(length: usize) -> Option<(libc::c_int, Option<std::os::fd::OwnedFd>)> {
         use std::os::fd::FromRawFd;
         // SAFETY: a name and flags the call takes.
@@ -126,7 +126,7 @@ impl SharedPages {
     }
 
     /// The mapping's flags: anonymous shared memory off Linux.
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     fn backing(_length: usize) -> Option<(libc::c_int, Option<std::os::fd::OwnedFd>)> {
         Some((libc::MAP_SHARED | libc::MAP_ANON, None))
     }

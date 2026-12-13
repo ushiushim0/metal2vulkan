@@ -637,6 +637,8 @@ pub(super) struct State {
     /// another writer's bytes; Metal refuses such a wait while an encoder is open, so one never
     /// finds it lent out.
     shadow_carry: Option<ShadowCarry>,
+    /// Queue sequence token taken with [`State::shadow_carry`] at creation, cleared if invalidated.
+    carry_seq: Option<u64>,
     /// The pools of its commands' set 0 (`descriptor_arena.rs`), given back or released with
     /// the uploads.
     pub(super) descriptors: DescriptorArena,
@@ -1333,6 +1335,7 @@ impl State {
     /// wait orders before it left in the truth, which every texture copies in again to hold
     /// (`shadow::ShadowCarry`).
     pub(super) fn shadows_not_carried(&mut self) {
+        self.carry_seq = None;
         if let Some(carry) = &mut self.shadow_carry {
             carry.clear();
         }
@@ -1773,7 +1776,24 @@ impl Drop for CommandBufferShared {
         // nothing of its pool is pending. The device's spares keep it (`spares.rs`), which
         // release it only with the device. A timestamp slot it still holds goes back with its
         // state.
-        let pool = lock(&self.state).pool.take();
+        let (pool, uncommitted_carry) = {
+            let mut st = lock(&self.state);
+            let uc = if st.status == CommandBufferStatus::NotEnqueued && !st.committing {
+                st.carry_seq.take().map(|seq| {
+                    let untouched = !st.abandoned && !st.encoder_open && st.recorded.is_empty();
+                    (seq, untouched.then(|| st.shadow_carry.take()).flatten())
+                })
+            } else {
+                None
+            };
+            (st.pool.take(), uc)
+        };
+        if let Some((seq, maybe_carry)) = uncommitted_carry {
+            match maybe_carry {
+                Some(carry) => self.queue.restore_uncommitted_carry(seq, carry),
+                None => self.queue.put_shadow_carry(None, None),
+            }
+        }
         if let Some(pool) = pool {
             let shared = self.device.shared();
             shared.spares.give_command_pool(shared, pool, false);
@@ -1793,6 +1813,7 @@ fn write_fields(upload: &Upload, table: u64, set: u64, count: u64) -> Result<(),
 impl CommandBuffer {
     /// A new command buffer of `queue`, holding `slot` of it.
     pub(super) fn new(queue: &CommandQueue, slot: Slot) -> CommandBuffer {
+        let (carry_seq, shadow_carry) = queue.take_shadow_carry();
         CommandBuffer(Arc::new(CommandBufferShared {
             device: queue.device().clone(),
             queue: queue.clone(),
@@ -1840,7 +1861,8 @@ impl CommandBuffer {
                 behind_hang: None,
                 shadow_attachments: Vec::new(),
                 shadows_copied_in: Vec::new(),
-                shadow_carry: Some(ShadowCarry::default()),
+                shadow_carry: Some(shadow_carry),
+                carry_seq: Some(carry_seq),
                 descriptors: DescriptorArena::default(),
                 status_words: None,
                 mesh_grid_past: false,
@@ -2723,18 +2745,25 @@ impl CommandBuffer {
             // order, and of the shadows its end left holding their truth (`dirty_pages.rs`).
             // One that waits for an event or a semaphore may run after work committed later,
             // whose writes no commit before it noted: its copies in count on no hold.
+            let waits = (state.batches.all().iter())
+                .any(|batch| !batch.waits.is_empty() || !batch.binary_waits.is_empty());
             if device.shared().dirty.collects() {
                 let held = match (&failure, &state.shadow_carry) {
                     (None, Some(carry)) => carry.held_whole(),
                     _ => Vec::new(),
                 };
-                let waits = (state.batches.all().iter())
-                    .any(|batch| !batch.waits.is_empty() || !batch.binary_waits.is_empty());
                 device
                     .shared()
                     .dirty
                     .committed(&lock(&self.0.dirty), &held, waits);
             }
+            let carry_seq = state.carry_seq.take();
+            let next_queue_carry =
+                match (&failure, &state.shadow_carry, waits || state.reaches_unnamed) {
+                    (None, Some(carry), false) => Some(carry.to_queue()),
+                    _ => None,
+                };
+            self.0.queue.put_shadow_carry(carry_seq, next_queue_carry);
             (segments, places, failure, reached, hangs)
         };
         // What the commands of its encoders that run use is resident from its commit on, as

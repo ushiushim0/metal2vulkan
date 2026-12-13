@@ -90,6 +90,9 @@ struct BufferShared {
     bytes: Bytes,
     /// The encoder core that holds it from an argument table's retain (`retained::HeldBy`).
     held_by: HeldBy,
+    /// Nonzero when the caller guarantees every CPU write to this buffer's `contents` is reported
+    /// through [`Buffer::note_cpu_write`], letting shadowed textures carry across command buffers.
+    explicit_cpu_epoch: Arc<AtomicU64>,
 }
 
 /// Where a buffer's bytes are.
@@ -2499,6 +2502,7 @@ impl Device {
             attributes: ResourceAttributes::new(),
             bytes: Bytes::Own(own),
             held_by: HeldBy::default(),
+            explicit_cpu_epoch: Arc::new(AtomicU64::new(0)),
         }))
     }
 
@@ -2695,11 +2699,36 @@ impl Heap {
                 aliasable: AtomicBool::new(self.heap_type() == HeapType::Placement),
             }),
             held_by: HeldBy::default(),
+            explicit_cpu_epoch: Arc::clone(&heap_bytes.0.explicit_cpu_epoch),
         }))
     }
 }
 
 impl Buffer {
+    /// Opts into explicit CPU-write notifications for this buffer: the caller promises that no CPU
+    /// thread mutates `contents()` concurrently with in-flight GPU work using this buffer, and that
+    /// every CPU mutation is followed by [`Buffer::note_cpu_write`] before the next command buffer
+    /// using it is encoded.
+    pub fn enable_explicit_cpu_writes(&self) {
+        let _ = self
+            .0
+            .explicit_cpu_epoch
+            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Relaxed);
+    }
+
+    /// Records that the caller modified this buffer's bytes on the CPU, invalidating any carried
+    /// shadow images over it for subsequent command buffers.
+    pub fn note_cpu_write(&self) {
+        if self.0.explicit_cpu_epoch.load(Ordering::Relaxed) != 0 {
+            self.0.explicit_cpu_epoch.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    pub(super) fn explicit_cpu_epoch(&self) -> Option<Arc<AtomicU64>> {
+        (self.0.explicit_cpu_epoch.load(Ordering::Acquire) != 0)
+            .then(|| Arc::clone(&self.0.explicit_cpu_epoch))
+    }
+
     /// Whether the buffer lies in fresh pages it imported (`fresh_pages.rs`), to which no image
     /// is bound: false for a no-copy buffer, a heap's and one over the caller's `VkBuffer`.
     pub(super) fn in_fresh_pages(&self) -> bool {

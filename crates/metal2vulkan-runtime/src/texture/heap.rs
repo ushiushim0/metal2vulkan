@@ -3435,6 +3435,7 @@ impl Device {
                 merge_scratch: ScratchSpares::default(),
                 touched: AtomicU64::new(0),
                 stood: AtomicU64::new(0),
+                cpu_epoch: bytes.explicit_cpu_epoch(),
             };
             Owner::HeapShadow(Box::new(HeapShadow {
                 placement,
@@ -3535,6 +3536,7 @@ impl Device {
                 merge_scratch: ScratchSpares::default(),
                 touched: AtomicU64::new(0),
                 stood: AtomicU64::new(0),
+                cpu_epoch: bytes.explicit_cpu_epoch(),
             };
             Owner::HeapShadow(Box::new(HeapShadow {
                 placement,
@@ -3612,6 +3614,7 @@ impl Device {
                 merge_scratch: ScratchSpares::default(),
                 touched: AtomicU64::new(0),
                 stood: AtomicU64::new(0),
+                cpu_epoch: bytes.explicit_cpu_epoch(),
             };
             Owner::HeapShadow(Box::new(HeapShadow {
                 placement,

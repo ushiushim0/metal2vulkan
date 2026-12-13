@@ -354,7 +354,8 @@ fn derive_fields(
         ycbcr_in_place: matches!(
             desc.device_type,
             Some(vk::PhysicalDeviceType::INTEGRATED_GPU | vk::PhysicalDeviceType::CPU)
-        ) && desc.vendor_id != QUALCOMM_VENDOR_ID,
+        ) && desc.driver_id != Some(vk::DriverId::QUALCOMM_PROPRIETARY)
+            && !(desc.vendor_id == QUALCOMM_VENDOR_ID && desc.driver_id.is_none()),
         // The device's measured value, keyed on its identity as the workarounds are, or the floor.
         function_storage: function_storage::of(desc),
         // The measured deviations, one per pipeline kind; unmeasured, Vulkan's rule, the device's

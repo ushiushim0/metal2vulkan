@@ -541,6 +541,12 @@ pub(crate) fn instance_version(
     loader: impl FnOnce() -> Result<ApiVersion, Error>,
 ) -> Result<ApiVersion, Error> {
     let Some(requested) = requested else {
+        #[cfg(target_os = "android")]
+        if let Ok(v) = loader() {
+            if v >= ApiVersion::V1_3 {
+                return Ok(ApiVersion::V1_3);
+            }
+        }
         return Ok(ApiVersion::V1_2);
     };
     if requested < ApiVersion::V1_2 {

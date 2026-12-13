@@ -65,6 +65,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The size of a pooled block, at most the device's `maxMemoryAllocationSize`.
+#[cfg(target_os = "android")]
+pub(super) const BLOCK_BYTES: u64 = 16 << 20;
+/// The size of a pooled block, at most the device's `maxMemoryAllocationSize`.
+#[cfg(not(target_os = "android"))]
 pub(super) const BLOCK_BYTES: u64 = 64 << 20;
 
 /// The most empty pooled blocks a pool keeps for its next placements ([`Pool::release`]), at
@@ -73,6 +77,9 @@ pub(super) const BLOCK_BYTES: u64 = 64 << 20;
 /// and a block made again as the next placements filled that one, so a frame's buffers, returned
 /// each frame, made and freed a block a frame. With two they make and free none
 /// (`runtime_lane::pool_churn`).
+#[cfg(target_os = "android")]
+pub(super) const KEPT_EMPTY_BLOCKS: usize = 1;
+#[cfg(not(target_os = "android"))]
 pub(super) const KEPT_EMPTY_BLOCKS: usize = 2;
 
 /// How long a kept empty pooled block beyond its pool's one stays empty before it is freed

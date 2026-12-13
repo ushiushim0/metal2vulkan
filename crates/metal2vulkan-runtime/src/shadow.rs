@@ -258,6 +258,8 @@ pub(super) struct ShadowCopies {
     /// serve is counted as one an earlier command buffer's standing stands behind, or as one of a
     /// shadow that never held a standing ([`CarryTally`]).
     pub(super) stood: AtomicU64,
+    /// Shared CPU-write epoch when the underlying buffer uses explicit CPU-write notifications.
+    pub(super) cpu_epoch: Option<Arc<AtomicU64>>,
 }
 
 /// The texels of a texture over an IOSurface's plane from which its shadow's copies in count
@@ -833,7 +835,8 @@ impl ShadowCopies {
     /// and writes Metal drops go back no way.
     pub(super) fn merges_back(&self) -> bool {
         let bytes = matches!(&self.source, ShadowSource::Bytes { .. });
-        let other_writer = self.backing != Backing::PrivateBuffer || !self.tracked;
+        let other_writer =
+            (self.backing != Backing::PrivateBuffer && self.cpu_epoch.is_none()) || !self.tracked;
         bytes && other_writer && !self.drops_writes && self.unmerged().is_none()
     }
 
@@ -2550,6 +2553,11 @@ impl<M> ShadowSync<M> {
                 touched: touched + 1,
                 held: entry.held,
                 stale: entry.stale,
+                cpu_epoch: entry
+                    .copies
+                    .cpu_epoch
+                    .as_ref()
+                    .map_or(0, |e| e.load(Ordering::Acquire)),
             });
         }
         self.entries.clear();
@@ -2625,6 +2633,7 @@ pub(super) struct CarryTally {
 
 /// One shadowed texture's image a command buffer's earlier encoder left holding the truth
 /// ([`ShadowCarry`]).
+#[derive(Clone)]
 struct Carried {
     copies: Arc<ShadowCopies>,
     /// [`ShadowCopies::touched`] as the encoder that published this left it.
@@ -2632,6 +2641,19 @@ struct Carried {
     /// [`Entry::held`] and [`Entry::stale`] as it left them.
     held: Option<[u32; 4]>,
     stale: Option<[u32; 4]>,
+    /// [`ShadowCopies::cpu_epoch`] value when the image last synced with its buffer.
+    cpu_epoch: u64,
+}
+
+/// Shadowed textures over explicit-CPU-write buffers carried across sequential command buffers on
+/// one [`CommandQueue`](super::CommandQueue).
+#[derive(Default)]
+pub(super) struct QueueCarry(Vec<Carried>);
+
+impl QueueCarry {
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
 }
 
 impl ShadowCarry {
@@ -2639,6 +2661,35 @@ impl ShadowCarry {
     /// next use, and a first copy in of one this command buffer stood behind still reads as that.
     pub(super) fn clear(&mut self) {
         self.entries.clear();
+    }
+
+    /// Starts a new command buffer's [`ShadowCarry`] seeded with `queue_carry` from the previous
+    /// sequential command buffer committed on the same queue.
+    pub(super) fn from_queue(queue_carry: QueueCarry) -> ShadowCarry {
+        let mut carry = ShadowCarry::default();
+        carry.entries = queue_carry.0;
+        carry
+    }
+
+    /// Extracts whole, clean shadows backed by explicit-CPU-write buffers whose `Texture` is still
+    /// alive (`Arc::strong_count > 1`) to carry to the next command buffer on the same queue.
+    pub(super) fn to_queue(&self) -> QueueCarry {
+        const MAX_QUEUE_CARRY: usize = 128;
+        let mut kept: Vec<Carried> = self
+            .entries
+            .iter()
+            .filter(|c| {
+                c.copies.cpu_epoch.is_some()
+                    && c.stale.is_none()
+                    && c.copies.covers(c.held)
+                    && Arc::strong_count(&c.copies) > 1
+            })
+            .cloned()
+            .collect();
+        if kept.len() > MAX_QUEUE_CARRY {
+            kept.drain(0..kept.len() - MAX_QUEUE_CARRY);
+        }
+        QueueCarry(kept)
     }
 
     /// The shadowed textures whose images it carries holding every texel of the truth, none
@@ -2703,7 +2754,13 @@ impl<M: Clone + KeptArea> ShadowSync<M> {
                 let carried = (self.carry.entries.iter())
                     .position(|carried| carried.copies.shadow_key == copies.shadow_key)
                     .map(|at| self.carry.entries.swap_remove(at))
-                    .filter(|carried| carried.touched == met);
+                    .filter(|carried| {
+                        carried.touched == met
+                            && copies
+                                .cpu_epoch
+                                .as_ref()
+                                .is_none_or(|e| e.load(Ordering::Acquire) == carried.cpu_epoch)
+                    });
                 let (standing, held, stale) = match &carried {
                     Some(carried) => (Standing::Current, carried.held, carried.stale),
                     None => (Standing::Unread, None, None),

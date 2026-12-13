@@ -832,7 +832,7 @@ pub(crate) unsafe fn read_caller(
 /// page the process cannot read (unmapped, or mapped without read permission) with a failure, not a
 /// fault: `false` then. On Linux `process_vm_readv` of the process's own pages; on macOS
 /// `mach_vm_read_overwrite` of its own task's; elsewhere nothing is read and the answer is `false`.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn read_pages(pages: NonNull<u8>, into: &mut [u8]) -> bool {
     let mut done = 0;
     while done < into.len() {
@@ -885,7 +885,7 @@ pub(crate) fn read_pages(pages: NonNull<u8>, into: &mut [u8]) -> bool {
 }
 
 /// [`read_pages`] where the system is not asked: nothing is copied.
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
 pub(crate) fn read_pages(_pages: NonNull<u8>, _into: &mut [u8]) -> bool {
     false
 }
