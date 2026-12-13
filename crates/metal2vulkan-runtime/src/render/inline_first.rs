@@ -498,7 +498,7 @@ impl RenderLowering {
         // and framebuffer are live until the command buffer completes (the encoder holds them
         // to its end, which retains them), the render area is the framebuffer's extent, and
         // every image rests in `GENERAL`.
-        unsafe { raw.cmd_begin_render_pass(held, &info, vk::SubpassContents::INLINE) };
+        unsafe { crate::render_target::begin_pass(raw, held, &info, vk::SubpassContents::INLINE) };
         device.shared().counts.render_pass_begun(PassBegun::Inline);
         self.current.draws = held;
         self.current.inline = true;

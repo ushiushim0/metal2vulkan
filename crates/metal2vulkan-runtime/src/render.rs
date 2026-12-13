@@ -2061,7 +2061,7 @@ impl CommandBuffer {
         let draws = self.allocate_secondary(&mut state)?;
         let inheritance = vk::CommandBufferInheritanceInfo::default()
             .render_pass(compatible.raw)
-            .subpass(0);
+            .subpass(crate::render_target::draws_subpass(compatible.raw));
         let begin = vk::CommandBufferBeginInfo::default()
             .flags(
                 vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT

@@ -417,7 +417,7 @@ impl<'a> Infos<'a> {
             .dynamic_state(self.dynamic)
             .layout(self.layout)
             .render_pass(self.render_pass)
-            .subpass(0);
+            .subpass(crate::render_target::draws_subpass(self.render_pass));
         if let Some(tessellation) = self.tessellation {
             info = info.tessellation_state(tessellation);
         }
@@ -453,7 +453,7 @@ impl<'a> Infos<'a> {
                     .rasterization_state(self.raster)
                     .layout(self.layout)
                     .render_pass(self.render_pass)
-                    .subpass(0);
+                    .subpass(crate::render_target::draws_subpass(self.render_pass));
                 match self.tessellation {
                     Some(tessellation) => info.tessellation_state(tessellation),
                     None => info,
@@ -465,12 +465,12 @@ impl<'a> Infos<'a> {
                 .multisample_state(self.multisample)
                 .layout(self.layout)
                 .render_pass(self.render_pass)
-                .subpass(0),
+                .subpass(crate::render_target::draws_subpass(self.render_pass)),
             Part::FragmentOutput => info
                 .color_blend_state(self.blend)
                 .multisample_state(self.multisample)
                 .render_pass(self.render_pass)
-                .subpass(0),
+                .subpass(crate::render_target::draws_subpass(self.render_pass)),
         }
     }
 }

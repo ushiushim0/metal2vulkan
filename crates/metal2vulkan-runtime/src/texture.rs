@@ -3200,7 +3200,11 @@ impl Device {
         }
         // A `Private` texture of the program's (the runtime's own images are held). Dropping
         // `image` on failure releases everything above.
-        let patterned = match private && !held {
+        // M2V_FRESH_PATTERN=0: a new texture reads zero, not Metal's fixed pattern (opaque magenta in
+        // 8-bit color), as where the pattern cannot be written exactly (`fresh-pattern-zeroed`).
+        static PATTERN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let pattern = *PATTERN.get_or_init(|| std::env::var("M2V_FRESH_PATTERN").as_deref() != Ok("0"));
+        let patterned = match private && !held && pattern {
             true => {
                 let key = image.identity.key;
                 self.fresh_patterned(&image.plan, layout, descriptor, clear, key)?

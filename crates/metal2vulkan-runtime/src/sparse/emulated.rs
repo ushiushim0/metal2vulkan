@@ -327,7 +327,7 @@ unsafe fn record_clears(
         // `GENERAL`, the pass's layout; the area and every rectangle lie in the level, and each
         // rectangle in the area, of the framebuffer's one layer; the aspects are the image's.
         unsafe {
-            raw.cmd_begin_render_pass(command_buffer, &begin, vk::SubpassContents::INLINE);
+            crate::render_target::begin_pass(raw,command_buffer, &begin, vk::SubpassContents::INLINE,);
             raw.cmd_clear_attachments(command_buffer, &attachments, &clears);
             raw.cmd_end_render_pass(command_buffer);
         }

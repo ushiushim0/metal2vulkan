@@ -783,7 +783,8 @@ impl ReachClears {
                     // 0 or its depth/stencil attachment, is the one cleared; every rectangle lies
                     // in the area.
                     unsafe {
-                        raw.cmd_begin_render_pass(
+                        crate::render_target::begin_pass(
+                            raw,
                             command_buffer,
                             &begin,
                             vk::SubpassContents::INLINE,

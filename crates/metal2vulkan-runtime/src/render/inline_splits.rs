@@ -577,7 +577,7 @@ fn record_kept(
         for step in &instance.before {
             step.record_in(raw, held);
         }
-        raw.cmd_begin_render_pass(held, &info, vk::SubpassContents::INLINE);
+        crate::render_target::begin_pass(raw, held, &info, vk::SubpassContents::INLINE);
         let begun = crate::work_counts::PassBegun::InlineSplit;
         shared.counts.render_pass_begun(begun);
         let mut draws = kept.room.recordings[..kept.draws].iter();

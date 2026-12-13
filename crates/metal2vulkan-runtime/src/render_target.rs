@@ -552,6 +552,10 @@ impl Drop for RenderPassObject {
         let Some(_busy) = exit_guard::enter() else {
             return;
         };
+        LOAD_SUBPASS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|p| *p != self.raw);
         // SAFETY: no pending command uses the pass: a command buffer holds the passes its
         // encoders recorded with until it completes, and a pipeline made with it does not keep it.
         unsafe { release::object(self.device.shared().vk(), self.raw) };
@@ -1237,7 +1241,15 @@ fn color_ops(color: &ColorTarget, at: Position, dont_care: DontCare) -> Ops {
             .as_ref()
             .is_some_and(|s| s.cause == Cause::KeptBytes);
     Ops {
-        load: load_at(color.load, at),
+        // A `DontCare` color begins cleared to zero, not as the driver leaves it: Apple's GPU reads
+        // zero from such a tile, and Core Animation's compositor reads (fetch, blends) scratch colors
+        // it loads so on its first draw. Adreno's `DONT_CARE` keeps the tile memory's old texels there
+        // (corner specks and dark patches on the Mac's glass). On a tiler the clear costs nothing more.
+        // After iDroid's metal2vulkan series (tiann/iDroid, GPL-3.0-or-later, its patch 0004).
+        load: match (color.load, at.first) {
+            (LoadAction::DontCare, true) if dont_care_clears() => vk::AttachmentLoadOp::CLEAR,
+            _ => load_at(color.load, at),
+        },
         store: match exact {
             true => vk::AttachmentStoreOp::STORE,
             false => store_at(color.store, at, dont_care.unless(unheld)),
@@ -1603,6 +1615,79 @@ fn create(
     Ok(pass)
 }
 
+/// The render passes made with an empty subpass 0 before their draws' subpass ([`load_subpass`]),
+/// by handle: the draws, the pipelines made against one and a secondary command buffer begun in
+/// one take subpass 1 ([`draws_subpass`]).
+static LOAD_SUBPASS: std::sync::Mutex<Vec<vk::RenderPass>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether a pass of `shape` takes an empty subpass 0 before the draws'. Qualcomm's driver's
+/// FlexRender (Adreno 830 and 840) can render a pass whose draws read their colors as input
+/// attachments in two ways at once: the load and the draws' writes straight to memory while
+/// `subpassLoad` reads the tile memory, which nothing filled (static blocks around the Mac's
+/// cursor, its lock-screen clock and the rounded corners WindowServer redraws in part). A subpass
+/// that only loads, before the draws' and feeding it by region, keeps the pass on the tile path.
+/// Single-sample passes without resolves only, so the pipelines' and the instances' passes stay
+/// compatible. Taken from iDroid's metal2vulkan series (tiann/iDroid, GPL-3.0-or-later, its
+/// patches 0007, 0015 and 0037). `M2V_LOAD_SUBPASS=1` takes it on every driver, `0` on none.
+/// Whether a first `DontCare` color load clears to zero ([`color_ops`]); `M2V_DONTCARE_CLEAR=0` keeps the
+/// driver's `DONT_CARE` (for A/B runs).
+fn dont_care_clears() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("M2V_DONTCARE_CLEAR").as_deref() != Ok("0"))
+}
+
+fn load_subpass(device: &Device, shape: &PassShape) -> bool {
+    static FORCED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    let forced = *FORCED.get_or_init(|| match std::env::var("M2V_LOAD_SUBPASS").as_deref() {
+        Ok("1") => Some(true),
+        Ok("0") => Some(false),
+        _ => None,
+    });
+    let driver = forced.unwrap_or_else(|| {
+        device.properties().description.driver_id
+            == Some(metal2vulkan::vk::DriverId::QUALCOMM_PROPRIETARY)
+    });
+    driver
+        && shape.fetch_inputs
+        && shape.samples == 1
+        && shape.view_mask == 0
+        && shape.locations.is_empty()
+        && shape.storage.is_empty()
+        && shape.color_resolves.iter().all(Option::is_none)
+        && shape.depth_stencil_resolve.is_none()
+        && shape.colors.iter().any(Option::is_some)
+}
+
+/// The subpass of `pass` its draws record in: 1 where it begins with an empty one ([`load_subpass`]).
+pub(super) fn draws_subpass(pass: vk::RenderPass) -> u32 {
+    let passes = LOAD_SUBPASS.lock().unwrap_or_else(|e| e.into_inner());
+    u32::from(passes.contains(&pass))
+}
+
+/// Begins `info`'s pass on `command_buffer` and, where it begins with an empty subpass
+/// ([`load_subpass`]), steps into the draws' one, whose contents are `contents`.
+///
+/// # Safety
+///
+/// As `vkCmdBeginRenderPass`'s.
+pub(super) unsafe fn begin_pass(
+    raw: &ash::Device,
+    command_buffer: vk::CommandBuffer,
+    info: &vk::RenderPassBeginInfo<'_>,
+    contents: vk::SubpassContents,
+) {
+    if draws_subpass(info.render_pass) == 1 {
+        // SAFETY: the caller's; the empty subpass records nothing.
+        unsafe {
+            raw.cmd_begin_render_pass(command_buffer, info, vk::SubpassContents::INLINE);
+            raw.cmd_next_subpass(command_buffer, contents);
+        }
+    } else {
+        // SAFETY: the caller's.
+        unsafe { raw.cmd_begin_render_pass(command_buffer, info, contents) };
+    }
+}
+
 /// [`create`]'s pass, made now with `vkCreateRenderPass2`, its holders' (counted:
 /// `WorkCounts::render_passes_made`).
 fn make_pass(
@@ -1784,31 +1869,68 @@ fn make_pass(
     }
     let own = DRAWS_SELF_DEPENDENCY;
     let (indirect, graphics_stages) = INDIRECT_SELF_DEPENDENCY;
-    let dependencies = [
+    let two = load_subpass(device, shape);
+    let at = u32::from(two); // the draws' subpass
+    let mut dependencies = vec![
         vk::SubpassDependency2::default()
-            .src_subpass(0)
-            .dst_subpass(0)
+            .src_subpass(at)
+            .dst_subpass(at)
             .src_stage_mask(own.stages)
             .dst_stage_mask(own.stages)
             .src_access_mask(own.src_access)
             .dst_access_mask(own.dst_access)
             .dependency_flags(self_dependency_flags(shape.view_mask)),
         vk::SubpassDependency2::default()
-            .src_subpass(0)
-            .dst_subpass(0)
+            .src_subpass(at)
+            .dst_subpass(at)
             .src_stage_mask(indirect)
             .dst_stage_mask(graphics_stages)
             .dependency_flags(stage_dependency_flags(shape.view_mask)),
         vk::SubpassDependency2::default()
-            .src_subpass(0)
-            .dst_subpass(0)
+            .src_subpass(at)
+            .dst_subpass(at)
             .src_stage_mask(geometry_write_stages(device))
             .dst_stage_mask(GEOMETRY_SELF_DEPENDENCY.stages)
             .src_access_mask(GEOMETRY_SELF_DEPENDENCY.src_access)
             .dst_access_mask(GEOMETRY_SELF_DEPENDENCY.dst_access)
             .dependency_flags(stage_dependency_flags(shape.view_mask)),
     ];
-    let subpasses = [draws];
+    // The load subpass ([`load_subpass`]): the same colors and depth/stencil, no draw; its loads
+    // and clears reach the draws' subpass by region.
+    let mut load = graphics().color_attachments(&references);
+    if let Some(reference) = &depth_stencil {
+        load = load.depth_stencil_attachment(reference);
+    }
+    if two {
+        let ds = depth_stencil.is_some();
+        let tests = vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
+            | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS;
+        let src_stages = vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT
+            | if ds { tests } else { vk::PipelineStageFlags2::NONE };
+        let dst_stages = src_stages | vk::PipelineStageFlags2::FRAGMENT_SHADER;
+        let src_access = vk::AccessFlags2::COLOR_ATTACHMENT_WRITE
+            | if ds { vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE } else { vk::AccessFlags2::NONE };
+        let dst_access = vk::AccessFlags2::INPUT_ATTACHMENT_READ
+            | vk::AccessFlags2::COLOR_ATTACHMENT_READ
+            | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE
+            | if ds {
+                vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ
+                    | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE
+            } else {
+                vk::AccessFlags2::NONE
+            };
+        dependencies.push(
+            vk::SubpassDependency2::default()
+                .src_subpass(0)
+                .dst_subpass(1)
+                .src_stage_mask(vk::PipelineStageFlags::from_raw(src_stages.as_raw() as u32))
+                .dst_stage_mask(vk::PipelineStageFlags::from_raw(dst_stages.as_raw() as u32))
+                .src_access_mask(vk::AccessFlags::from_raw(src_access.as_raw() as u32))
+                .dst_access_mask(vk::AccessFlags::from_raw(dst_access.as_raw() as u32))
+                .dependency_flags(vk::DependencyFlags::BY_REGION),
+        );
+    }
+    let subpasses: Vec<_> = if two { vec![load, draws] } else { vec![draws] };
     let info = vk::RenderPassCreateInfo2::default()
         .attachments(&attachments)
         .subpasses(&subpasses)
@@ -1816,6 +1938,9 @@ fn make_pass(
     // SAFETY: `info` and every array and structure it points at are live for the call; the
     // device is Vulkan 1.2 or later (the compile layer's floor).
     let raw = unsafe { crate::creation::render_pass2(device.shared().vk(), &info) }?;
+    if two {
+        LOAD_SUBPASS.lock().unwrap_or_else(|e| e.into_inner()).push(raw);
+    }
     device.shared().counts.render_pass_made();
     Ok(RenderPassObject {
         device: device.clone(),
@@ -2103,7 +2228,12 @@ pub(super) fn clear_values(layout: &PassLayout) -> ClearValues {
         len: 0,
     };
     for color in layout.colors.iter().flatten() {
-        values.push(vk::ClearValue { color: color.clear });
+        values.push(vk::ClearValue {
+            color: match color.load {
+                LoadAction::DontCare => super::clear_reach::dont_care_clear(color.target.texture.pixel_format()), // the format's zero ([`color_ops`])
+                _ => color.clear,
+            },
+        });
     }
     if let Some(ds) = &layout.depth_stencil {
         let mut value = vk::ClearDepthStencilValue::default();

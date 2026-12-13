@@ -216,7 +216,8 @@ impl PassSteps {
                 .framebuffer(framebuffer)
                 .render_area(self.render_area)
                 .clear_values(self.clear_values.as_slice());
-            raw.cmd_begin_render_pass(
+            crate::render_target::begin_pass(
+                raw,
                 command_buffer,
                 &begin,
                 vk::SubpassContents::SECONDARY_COMMAND_BUFFERS,
@@ -373,7 +374,7 @@ impl PassSteps {
                     .framebuffer(framebuffer.raw)
                     .render_area(self.render_area)
                     .clear_values(self.clear_values.as_slice());
-                raw.cmd_begin_render_pass(command_buffer, &begin, vk::SubpassContents::INLINE);
+                crate::render_target::begin_pass(raw, command_buffer, &begin, vk::SubpassContents::INLINE);
                 raw.cmd_end_render_pass(command_buffer);
             }
         }
